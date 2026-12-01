@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.3.2）
+# singbox-triple-proxy — 一键部署脚本（v1.3.3）
 # sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
 # 协议端口留空 = 不启用该协议；填端口号 = 启用
@@ -34,6 +34,25 @@ detect_os() {
 }
 detect_os
 
+# ---------- 停止已有服务 ----------
+stop_existing() {
+  info "停止已有代理服务（如有）..."
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop sing-box proxy-node-hop 2>/dev/null || true
+  fi
+  if command -v rc-service >/dev/null 2>&1; then
+    rc-service sing-box stop 2>/dev/null || true
+    rc-service proxy-node-hop stop 2>/dev/null || true
+  fi
+  # kill any leftover sing-box process
+  if pgrep -x sing-box >/dev/null 2>&1; then
+    pkill -x sing-box 2>/dev/null || true
+    sleep 1
+  fi
+  ok "已有服务已停止"
+}
+stop_existing
+
 install_deps() {
   info "安装基础依赖..."
   case "$PKG_MANAGER" in
@@ -50,21 +69,23 @@ ARCH=""
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) err "不支持的架构"; exit 1 ;; esac
 info "架构: $ARCH"
 
-# ---------- 安装 sing-box（自动选 musl/glibc） ----------
-# Alpine 用 musl 二进制；其他系统用 glibc 二进制
-SINGBOX_OK=false
+# ---------- 安装 sing-box（自动选 musl/glibc，验证可执行） ----------
 if command -v sing-box >/dev/null 2>&1 && sing-box version >/dev/null 2>&1; then
-  SINGBOX_OK=true
   ok "sing-box 已安装并可用: $(sing-box version | head -1)"
-fi
-
-if [ "$SINGBOX_OK" != "true" ]; then
-  info "下载 sing-box 1.14.5..."
+else
   # remove broken binary
   rm -f /usr/local/bin/sing-box /opt/sing-box-bin/sing-box
+  info "下载 sing-box 1.14.5..."
   MUSL=""
   if [ "$PKG_MANAGER" = "apk" ]; then MUSL="-musl"; fi
-  curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz" -o /tmp/sb.tar.gz
+  # verify URL exists before downloading
+  URL="https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz"
+  if ! curl -fsSL --head "$URL" >/dev/null 2>&1; then
+    warn "musl 二进制不可用，尝试 glibc 版本"
+    MUSL=""
+    URL="https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}.tar.gz"
+  fi
+  curl -fsSL "$URL" -o /tmp/sb.tar.gz
   mkdir -p /opt/sing-box-bin
   tar -xzf /tmp/sb.tar.gz -C /opt/sing-box-bin --strip-components=1
   install -m 755 /opt/sing-box-bin/sing-box /usr/local/bin/sing-box
@@ -151,7 +172,6 @@ mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
 } > "$SECRETS_DIR/creds.env"
 chmod 600 "$SECRETS_DIR/creds.env"
 
-# 至少启用一个协议
 if ! grep -qE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env"; then
   err "至少启用一个协议（填一个端口）"; exit 1
 fi
@@ -203,6 +223,7 @@ if [ "$CERT_MODE" = "le" ]; then
     cp /etc/letsencrypt/live/$NODE_HOST/privkey.pem /etc/sing-box/tls/privkey.pem
     chmod 640 /etc/sing-box/tls/*.pem
     chown root:sing-box /etc/sing-box/tls/*.pem 2>/dev/null || true
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
     cat > /etc/letsencrypt/renewal-hooks/deploy/sing-box-copy.sh <<HOOK
 #!/bin/sh
 cp /etc/letsencrypt/live/$NODE_HOST/fullchain.pem /etc/sing-box/tls/fullchain.pem
@@ -234,7 +255,7 @@ if [ "$CERT_MODE" = "selfsigned" ]; then
 fi
 
 # ---------- 端口跳跃（仅 HY2 启用时） ----------
-if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && grep -q '^HOP_PORT_START=' "$SECRETS_DIR/creds.env"; then
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && [ -n "${HOP_START:-}" ]; then
   info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
   if command -v nft >/dev/null 2>&1; then
     cat > /etc/systemd/system/proxy-node-hop.service <<EOF
@@ -288,6 +309,7 @@ INITEOF
     rc-service proxy-node-hop start 2>&1 | tail -2
   fi
   if command -v systemctl >/dev/null 2>&1; then
+    mkdir -p /etc/systemd/system
     systemctl daemon-reload
     systemctl enable --now proxy-node-hop 2>&1 | tail -1
   fi
@@ -297,6 +319,7 @@ else
 fi
 
 # ---------- sing-box 服务（systemd 或 openrc） ----------
+mkdir -p /etc/systemd/system
 cat > /etc/systemd/system/sing-box.service <<'EOF'
 [Unit]
 Description=sing-box proxy service
