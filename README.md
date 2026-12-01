@@ -1,4 +1,4 @@
-# singbox-triple-proxy v1.3.0
+# singbox-triple-proxy v1.3.1
 
 sing-box 三协议代理一键部署：**AnyTLS (8443/tcp) + TUIC v5 (8444/udp) + Hysteria2 (8445/udp + 端口跳跃 20000-30000)**，附 nginx 订阅分发（clash/mihomo/sing-box/v2rayN）。
 
@@ -132,7 +132,7 @@ https://node.example.com/<TOKEN>/singbox.json
 https://node.example.com/<TOKEN>/v2ray.txt
 ```
 
-## 端口分配（安装时可自定义）
+## 端口分配（安装时可自定义，留空不开该协议）
 
 | 协议 | 传输 | 端口 | 监听 | 备注 |
 |---|---|---|---|---|
