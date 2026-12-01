@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.3.4）
+# singbox-triple-proxy — 一键部署脚本（v1.3.5）
 # sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
 # 协议端口留空 = 不启用该协议；填端口号 = 启用
@@ -68,7 +68,7 @@ ARCH=""
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) err "不支持的架构"; exit 1 ;; esac
 info "架构: $ARCH"
 
-# ---------- 安装 sing-box ----------
+# ---------- 安装 sing-box（自动选 musl/glibc，验证可执行） ----------
 if command -v sing-box >/dev/null 2>&1 && sing-box version >/dev/null 2>&1; then
   ok "sing-box 已安装并可用: $(sing-box version | head -1)"
 else
@@ -87,7 +87,6 @@ else
   tar -xzf /tmp/sb.tar.gz -C /opt/sing-box-bin --strip-components=1
   install -m 755 /opt/sing-box-bin/sing-box /usr/local/bin/sing-box
   rm -f /tmp/sb.tar.gz
-  # 用户创建（兼容 Alpine/Debian）
   if command -v useradd >/dev/null 2>&1; then
     id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
   else
@@ -354,6 +353,7 @@ if command -v systemctl >/dev/null 2>&1; then
   fi
 elif command -v rc-service >/dev/null 2>&1; then
   # Alpine/OpenRC: create log file with proper ownership first
+  mkdir -p /var/log
   touch /var/log/sing-box.log
   chown sing-box:sing-box /var/log/sing-box.log 2>/dev/null || true
   chmod 644 /var/log/sing-box.log
@@ -385,6 +385,7 @@ fi
 
 # ---------- nginx 订阅站点 ----------
 mkdir -p /var/www/proxy-sub
+mkdir -p /etc/nginx/conf.d
 cat > /etc/nginx/conf.d/proxy-node-sub.conf <<NGEOF
 server {
     listen 80;
