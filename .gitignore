@@ -1,0 +1,20 @@
+# secrets / runtime
+secrets/
+creds.env
+*.key
+*.pem
+*.crt
+*.env
+/var/www/proxy-sub/
+/etc/sing-box/
+/etc/nginx/conf.d/
+/etc/letsencrypt/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# misc
+*.log
+.DS_Store
