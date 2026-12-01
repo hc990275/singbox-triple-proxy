@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.3.1）
+# singbox-triple-proxy — 一键部署脚本（v1.3.2）
 # sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
 # 协议端口留空 = 不启用该协议；填端口号 = 启用
@@ -51,10 +51,18 @@ case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *
 info "架构: $ARCH"
 
 # ---------- 安装 sing-box（自动选 musl/glibc） ----------
-if ! command -v sing-box >/dev/null 2>&1; then
+# Alpine 用 musl 二进制；其他系统用 glibc 二进制
+SINGBOX_OK=false
+if command -v sing-box >/dev/null 2>&1 && sing-box version >/dev/null 2>&1; then
+  SINGBOX_OK=true
+  ok "sing-box 已安装并可用: $(sing-box version | head -1)"
+fi
+
+if [ "$SINGBOX_OK" != "true" ]; then
   info "下载 sing-box 1.14.5..."
+  # remove broken binary
+  rm -f /usr/local/bin/sing-box /opt/sing-box-bin/sing-box
   MUSL=""
-  # Alpine 用 musl；其他系统用 glibc
   if [ "$PKG_MANAGER" = "apk" ]; then MUSL="-musl"; fi
   curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz" -o /tmp/sb.tar.gz
   mkdir -p /opt/sing-box-bin
@@ -62,9 +70,12 @@ if ! command -v sing-box >/dev/null 2>&1; then
   install -m 755 /opt/sing-box-bin/sing-box /usr/local/bin/sing-box
   rm -f /tmp/sb.tar.gz
   id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
-  ok "sing-box $(sing-box version | head -1)"
-else
-  ok "sing-box 已安装: $(sing-box version | head -1)"
+  if sing-box version >/dev/null 2>&1; then
+    ok "sing-box $(sing-box version | head -1)"
+  else
+    err "sing-box 安装后无法运行，请检查架构/系统兼容性"
+    exit 1
+  fi
 fi
 
 # ---------- 交互式配置 ----------
@@ -108,7 +119,9 @@ TUIC_UUID=$(python3 -c "import uuid;print(uuid.uuid4())")
 TUIC_PW=$(openssl rand -hex 16)
 SUB_TOKEN=$(openssl rand -hex 16)
 
-# HOP_RANGE 处理：单端口 -> 跳跃范围 = 该端口（单端口 hopping 无意义但不报错）
+# HOP_RANGE 处理：空 -> 不配跳跃；单端口 -> start=end
+HOP_START=""
+HOP_END=""
 if [ -n "$HOP_RANGE" ]; then
   if echo "$HOP_RANGE" | grep -q '-'; then
     HOP_START=${HOP_RANGE%-*}
@@ -128,7 +141,7 @@ mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
   [ -n "$ANYTLS_PORT" ] && echo "ANYTLS_PORT=$ANYTLS_PORT"
   [ -n "$TUIC_PORT" ] && echo "TUIC_PORT=$TUIC_PORT"
   [ -n "$HY2_PORT" ] && echo "HY2_PORT=$HY2_PORT"
-  [ -n "$HOP_RANGE" ] && { echo "HOP_PORT_START=$HOP_START"; echo "HOP_PORT_END=$HOP_END"; }
+  [ -n "$HOP_START" ] && { echo "HOP_PORT_START=$HOP_START"; echo "HOP_PORT_END=$HOP_END"; }
   echo "CERT_MODE=$CERT_MODE"
   echo "ANYTLS_PASSWORD=$ANYTLS_PW"
   echo "HY2_PASSWORD=$HY2_PW"
@@ -221,7 +234,7 @@ if [ "$CERT_MODE" = "selfsigned" ]; then
 fi
 
 # ---------- 端口跳跃（仅 HY2 启用时） ----------
-if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && [ -n "$HOP_RANGE" ]; then
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && grep -q '^HOP_PORT_START=' "$SECRETS_DIR/creds.env"; then
   info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
   if command -v nft >/dev/null 2>&1; then
     cat > /etc/systemd/system/proxy-node-hop.service <<EOF
