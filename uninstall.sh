@@ -30,6 +30,7 @@ fi
 
 # 停止 nginx（仅当没有其他站点时；这里只删配置）
 rm -f /etc/nginx/conf.d/proxy-node-sub.conf
+rm -f /etc/nginx/http.d/proxy-node-sub.conf
 
 # 删除服务文件
 rm -f /etc/systemd/system/sing-box.service
@@ -40,6 +41,12 @@ rm -f /etc/init.d/proxy-node-hop
 # 删除 sing-box 配置和证书
 rm -rf /etc/sing-box
 rm -rf /opt/sing-box-bin
+rm -f /var/log/sing-box.log
+
+# 清理端口跳跃的 nft 规则表（如有）
+if command -v nft >/dev/null 2>&1; then
+  nft delete table inet proxyhop 2>/dev/null || true
+fi
 
 # 删除订阅站点
 rm -rf /var/www/proxy-sub
@@ -51,6 +58,7 @@ rm -rf /root/.config/opencode/secrets/proxy-node
 rm -rf /root/proxy-node
 
 # 重载
+mkdir -p /etc/nginx/conf.d /etc/nginx/http.d 2>/dev/null || true
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload 2>/dev/null || true
 fi

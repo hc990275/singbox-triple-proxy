@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.3.5）
+# singbox-triple-proxy — 一键部署脚本（v1.3.6）
 # sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
 # 协议端口留空 = 不启用该协议；填端口号 = 启用
@@ -109,6 +109,8 @@ read -rp "AnyTLS 端口 [留空不开，回车跳过]: " ANYTLS_PORT
 read -rp "TUIC 端口 [留空不开，回车跳过]: " TUIC_PORT
 read -rp "Hysteria2 端口 [留空不开，回车跳过]: " HY2_PORT
 read -rp "HY2 端口跳跃范围 [留空不开，如 20000-30000]: " HOP_RANGE
+read -rp "订阅站点 HTTP 端口 [默认 80]: " SUB_PORT
+SUB_PORT=${SUB_PORT:-80}
 
 # 公网 IP 自动获取
 if [ -z "${NODE_IP:-}" ]; then
@@ -170,6 +172,7 @@ mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
   echo "HY2_PASSWORD=$HY2_PW"
   echo "TUIC_UUID=$TUIC_UUID"
   echo "TUIC_PASSWORD=$TUIC_PW"
+  echo "SUB_PORT=$SUB_PORT"
   echo "SUB_TOKEN=$SUB_TOKEN"
 } > "$SECRETS_DIR/creds.env"
 chmod 600 "$SECRETS_DIR/creds.env"
@@ -221,7 +224,7 @@ if [ "$CERT_MODE" = "le" ]; then
   printf 'dns_cloudflare_api_token = %s\n' "$CF_TOKEN" > /etc/letsencrypt/cf.ini
   chmod 600 /etc/letsencrypt/cf.ini
   certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cf.ini \
-    -d "$NODE_HOST" --non-interactive --agree-tos --email "admin@${NODE_HOST}" 2>&1 | tail -3
+    -d "$NODE_HOST" --non-interactive --agree-tos --email "admin@${NODE_HOST}" 2>&1 | tail -3 || true
   if [ -d "/etc/letsencrypt/live/$NODE_HOST" ]; then
     cp /etc/letsencrypt/live/$NODE_HOST/fullchain.pem /etc/sing-box/tls/fullchain.pem
     cp /etc/letsencrypt/live/$NODE_HOST/privkey.pem /etc/sing-box/tls/privkey.pem
@@ -309,13 +312,13 @@ stop() {
 }
 INITEOF
     chmod +x /etc/init.d/proxy-node-hop
-    rc-update add proxy-node-hop default 2>&1 | tail -1
-    rc-service proxy-node-hop start 2>&1 | tail -2
+    rc-update add proxy-node-hop default 2>&1 | tail -1 || true
+    rc-service proxy-node-hop start 2>&1 | tail -2 || true
   fi
   if command -v systemctl >/dev/null 2>&1; then
     mkdir -p /etc/systemd/system
     systemctl daemon-reload
-    systemctl enable --now proxy-node-hop 2>&1 | tail -1
+    systemctl enable --now proxy-node-hop 2>&1 | tail -1 || true
   fi
   ok "端口跳跃已配置"
 else
@@ -323,8 +326,9 @@ else
 fi
 
 # ---------- sing-box 服务（systemd 或 openrc） ----------
-mkdir -p /etc/systemd/system
-cat > /etc/systemd/system/sing-box.service <<'EOF'
+if command -v systemctl >/dev/null 2>&1; then
+  mkdir -p /etc/systemd/system
+  cat > /etc/systemd/system/sing-box.service <<'EOF'
 [Unit]
 Description=sing-box proxy service
 After=network-online.target
@@ -340,10 +344,12 @@ LimitNOFILE=1048576
 [Install]
 WantedBy=multi-user.target
 EOF
-if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
-  sing-box check -C /etc/sing-box 2>&1 | tail -3
-  systemctl enable --now sing-box
+  if ! sing-box check -c /etc/sing-box/config.json 2>&1 | tail -5; then
+    err "sing-box 配置检查失败，已中止启动"
+    exit 1
+  fi
+  systemctl enable --now sing-box || true
   sleep 2
   if systemctl is-active --quiet sing-box; then
     ok "sing-box 服务已启动 (systemd)"
@@ -352,6 +358,10 @@ if command -v systemctl >/dev/null 2>&1; then
     exit 1
   fi
 elif command -v rc-service >/dev/null 2>&1; then
+  if ! sing-box check -c /etc/sing-box/config.json 2>&1 | tail -5; then
+    err "sing-box 配置检查失败，已中止启动"
+    exit 1
+  fi
   # Alpine/OpenRC: create log file with proper ownership first
   mkdir -p /var/log
   touch /var/log/sing-box.log
@@ -371,8 +381,8 @@ error_log="/var/log/sing-box.log"
 depend() { need net; after firewall; }
 INITEOF
   chmod +x /etc/init.d/sing-box
-  rc-update add sing-box default 2>&1 | tail -1
-  rc-service sing-box start 2>&1 | tail -2
+  rc-update add sing-box default 2>&1 | tail -1 || true
+  rc-service sing-box start 2>&1 | tail -2 || true
   if rc-service sing-box status 2>&1 | grep -q started; then
     ok "sing-box 服务已启动 (OpenRC)"
   else
@@ -385,11 +395,27 @@ fi
 
 # ---------- nginx 订阅站点 ----------
 mkdir -p /var/www/proxy-sub
-mkdir -p /etc/nginx/conf.d
-cat > /etc/nginx/conf.d/proxy-node-sub.conf <<NGEOF
+# Alpine 默认只 include /etc/nginx/http.d/，Debian/RHEL 用 conf.d
+NGINX_CONF_DIR=""
+if [ -f /etc/nginx/nginx.conf ]; then
+  for d in /etc/nginx/http.d /etc/nginx/conf.d /etc/nginx/sites-enabled; do
+    if grep -q "include ${d}/" /etc/nginx/nginx.conf 2>/dev/null; then NGINX_CONF_DIR="$d"; break; fi
+  done
+fi
+if [ -z "$NGINX_CONF_DIR" ]; then
+  if [ -d /etc/nginx/http.d ]; then NGINX_CONF_DIR=/etc/nginx/http.d; else NGINX_CONF_DIR=/etc/nginx/conf.d; fi
+  warn "nginx.conf 未包含配置目录，尝试写入 $NGINX_CONF_DIR 并插入 include"
+  mkdir -p "$NGINX_CONF_DIR"
+  if [ -f /etc/nginx/nginx.conf ]; then
+    sed -i "s#^http {#http {\n    include ${NGINX_CONF_DIR}/*.conf;#" /etc/nginx/nginx.conf 2>/dev/null || true
+  fi
+fi
+mkdir -p "$NGINX_CONF_DIR"
+NGINX_SITE="$NGINX_CONF_DIR/proxy-node-sub.conf"
+cat > "$NGINX_SITE" <<NGEOF
 server {
-    listen 80;
-    server_name $NODE_HOST;
+    listen ${SUB_PORT};
+    server_name _;
 
     root /var/www/proxy-sub;
     autoindex off;
@@ -418,18 +444,19 @@ server {
     }
 }
 NGEOF
-if [ -f /etc/nginx/nginx.conf ] && ! grep -q 'conf.d' /etc/nginx/nginx.conf; then
-  sed -i 's#include /etc/nginx/http.d/\*.conf;#include /etc/nginx/http.d/*.conf;\n    include /etc/nginx/conf.d/*.conf;#' /etc/nginx/nginx.conf 2>/dev/null || true
+if ! nginx -t 2>&1 | tail -5; then
+  warn "nginx 配置检查失败，请检查上面的错误信息"
 fi
-nginx -t 2>&1 | tail -2
 if command -v rc-service >/dev/null 2>&1 && ! command -v systemctl >/dev/null 2>&1; then
-  rc-update add nginx default 2>&1 | tail -1
-  rc-service nginx start 2>&1 | tail -2 || rc-service nginx restart 2>&1 | tail -2
+  rc-update add nginx default 2>&1 | tail -1 || true
+  rc-service nginx start 2>&1 | tail -2 || rc-service nginx restart 2>&1 | tail -2 || true
 else
-  systemctl enable --now nginx 2>&1 | tail -1
-  systemctl reload nginx
+  systemctl enable --now nginx 2>&1 | tail -1 || true
+  systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
 fi
-ok "nginx 订阅站点已配置"
+# 订阅目录交给 nginx 用户组，避免 403
+chmod 755 /var/www/proxy-sub
+ok "nginx 订阅站点已配置（$NGINX_SITE，端口 $SUB_PORT）"
 
 # ---------- 订阅生成脚本 ----------
 mkdir -p /root/proxy-node/scripts
@@ -439,7 +466,7 @@ for f in gen-server-config.py gen-subscription.py print-subscription-urls.sh; do
 done
 chmod +x /root/proxy-node/scripts/*.sh 2>/dev/null || true
 if [ -f /root/proxy-node/scripts/gen-subscription.py ]; then
-  python3 /root/proxy-node/scripts/gen-subscription.py
+  python3 /root/proxy-node/scripts/gen-subscription.py || warn "订阅生成失败，请稍后手动运行"
 fi
 ok "订阅生成完成"
 
@@ -450,26 +477,43 @@ if [ ! -f /root/proxy-node/uninstall.sh ]; then
 fi
 
 # ---------- 完成信息 ----------
+if [ "$SUB_PORT" = "80" ]; then SUB_BASE="http://${NODE_IP}"; else SUB_BASE="http://${NODE_IP}:${SUB_PORT}"; fi
 echo ""
 echo "=========================================="
 echo "  部署完成！"
 echo "=========================================="
-echo "节点域名/Host: $NODE_HOST"
-echo "公网 IP:  $NODE_IP"
-grep -q '^ANYTLS_PORT=' "$SECRETS_DIR/creds.env" && echo "AnyTLS:   $NODE_IP:$ANYTLS_PORT (TCP)"
-grep -q '^TUIC_PORT=' "$SECRETS_DIR/creds.env" && echo "TUIC:     $NODE_IP:$TUIC_PORT (UDP)"
-grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && echo "HY2:      $NODE_IP:$HY2_PORT (UDP, hop $HOP_START-$HOP_END)"
-echo "证书模式: $CERT_MODE"
+echo "节点 Host: $NODE_HOST"
+echo "公网 IP:   $NODE_IP"
+if grep -q '^ANYTLS_PORT=' "$SECRETS_DIR/creds.env"; then
+  echo "AnyTLS:    $NODE_IP:$ANYTLS_PORT (TCP)"
+fi
+if grep -q '^TUIC_PORT=' "$SECRETS_DIR/creds.env"; then
+  echo "TUIC:      $NODE_IP:$TUIC_PORT (UDP)"
+fi
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env"; then
+  if [ -n "${HOP_START:-}" ] && [ -n "${HOP_END:-}" ]; then
+    echo "HY2:       $NODE_IP:$HY2_PORT (UDP, hop $HOP_START-$HOP_END)"
+  else
+    echo "HY2:       $NODE_IP:$HY2_PORT (UDP)"
+  fi
+fi
+echo "证书模式:  $CERT_MODE"
 echo ""
-echo "订阅地址:"
 SUB_TOKEN=$(grep '^SUB_TOKEN=' "$SECRETS_DIR/creds.env" | cut -d= -f2)
 if [ -n "$SUB_TOKEN" ]; then
-  echo "  https://${NODE_HOST}/${SUB_TOKEN}/clash.yaml"
-  echo "  https://${NODE_HOST}/${SUB_TOKEN}/mihomo.yaml"
-  echo "  https://${NODE_HOST}/${SUB_TOKEN}/singbox.json"
-  echo "  https://${NODE_HOST}/${SUB_TOKEN}/v2ray.txt"
+  echo "订阅地址:"
+  echo "  ${SUB_BASE}/${SUB_TOKEN}/clash.yaml"
+  echo "  ${SUB_BASE}/${SUB_TOKEN}/mihomo.yaml"
+  echo "  ${SUB_BASE}/${SUB_TOKEN}/singbox.json"
+  echo "  ${SUB_BASE}/${SUB_TOKEN}/v2ray.txt"
+  echo ""
+  if curl -fsS -m 5 "http://127.0.0.1:${SUB_PORT}/${SUB_TOKEN}/clash.yaml" >/dev/null 2>&1; then
+    ok "订阅自检通过（本机 127.0.0.1:${SUB_PORT}）"
+  else
+    warn "订阅自检失败：请确认 nginx 已启动、防火墙/安全组已放行 ${SUB_PORT} 端口"
+  fi
 else
-  bash /root/proxy-node/scripts/print-subscription-urls.sh 2>/dev/null || echo "  运行 python3 /root/proxy-node/scripts/gen-subscription.py 生成"
+  warn "未找到 SUB_TOKEN，跳过订阅地址输出"
 fi
 echo ""
 echo "凭据文件: $SECRETS_DIR/creds.env"
