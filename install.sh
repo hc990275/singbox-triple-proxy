@@ -332,16 +332,14 @@ EOF
 setup_nginx
 
 # ---------- 订阅生成脚本 ----------
+REPO_RAW="https://raw.githubusercontent.com/hc990275/singbox-triple-proxy/main"
 setup_sub() {
   info "安装订阅生成脚本..."
   mkdir -p /root/proxy-node/scripts
-  # copy from the repo if available
-  if [ -f "/root/singbox-triple-proxy/scripts/gen-subscription.py" ]; then
-    cp /root/singbox-triple-proxy/scripts/gen-subscription.py /root/proxy-node/scripts/
-  fi
-  if [ -f "/root/singbox-triple-proxy/scripts/gen-server-config.py" ]; then
-    cp /root/singbox-triple-proxy/scripts/gen-server-config.py /root/proxy-node/scripts/
-  fi
+  for f in gen-server-config.py gen-subscription.py print-subscription-urls.sh; do
+    curl -fsSL "$REPO_RAW/scripts/$f" -o "/root/proxy-node/scripts/$f" 2>/dev/null || true
+  done
+  chmod +x /root/proxy-node/scripts/*.sh 2>/dev/null || true
   # generate subscription
   if [ -f /root/proxy-node/scripts/gen-subscription.py ]; then
     python3 /root/proxy-node/scripts/gen-subscription.py
