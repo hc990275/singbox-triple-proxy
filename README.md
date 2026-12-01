@@ -1,4 +1,4 @@
-# singbox-triple-proxy
+# singbox-triple-proxy v1.3.0
 
 sing-box 三协议代理一键部署：**AnyTLS (8443/tcp) + TUIC v5 (8444/udp) + Hysteria2 (8445/udp + 端口跳跃 20000-30000)**，附 nginx 订阅分发（clash/mihomo/sing-box/v2rayN）。
 
@@ -74,9 +74,9 @@ chmod 600 /root/.config/opencode/secrets/proxy-node/creds.env
 
 ### 4. 申请证书
 
-**有域名**（推荐）：Let's Encrypt DNS-01 via Cloudflare（见下方）
+**有域名**（推荐）：Let's Encrypt DNS-01 via Cloudflare 或 HTTP-01
 
-**无域名**：安装脚本会自动生成自签证书（IP 模式），订阅里 `skip-cert-verify: true`，客户端需允许自签证书。
+**无域名**：安装脚本自动生成自签证书（IP 模式），订阅里 `skip-cert-verify: true`
 
 ```bash
 mkdir -p /etc/letsencrypt
