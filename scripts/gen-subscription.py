@@ -6,8 +6,8 @@ Reads credentials from the local secrets vault, writes static files under
 
 Fleet: local machine + Tokyo upgrade + San Jose free. All three run the same
 sing-box three-protocol config (AnyTLS 8443 / TUIC 8444 / HY2 8445 + UDP hop),
-share the same credentials and the node.990275.xyz TLS certificate. Clients
-connect to each node by IP with SNI=node.990275.xyz so the cert validates.
+share the same credentials and TLS certificate. Clients connect to each
+node by IP with SNI set to the configured NODE_HOST so the cert validates.
 
 Never prints credential values; only file names, sizes and permissions.
 """
