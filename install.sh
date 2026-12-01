@@ -73,12 +73,10 @@ info "架构: $ARCH"
 if command -v sing-box >/dev/null 2>&1 && sing-box version >/dev/null 2>&1; then
   ok "sing-box 已安装并可用: $(sing-box version | head -1)"
 else
-  # remove broken binary
   rm -f /usr/local/bin/sing-box /opt/sing-box-bin/sing-box
   info "下载 sing-box 1.14.5..."
   MUSL=""
   if [ "$PKG_MANAGER" = "apk" ]; then MUSL="-musl"; fi
-  # verify URL exists before downloading
   URL="https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz"
   if ! curl -fsSL --head "$URL" >/dev/null 2>&1; then
     warn "musl 二进制不可用，尝试 glibc 版本"
@@ -90,7 +88,13 @@ else
   tar -xzf /tmp/sb.tar.gz -C /opt/sing-box-bin --strip-components=1
   install -m 755 /opt/sing-box-bin/sing-box /usr/local/bin/sing-box
   rm -f /tmp/sb.tar.gz
-  id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
+  # Alpine 用 adduser/addgroup，Debian 用 useradd
+  if command -v useradd >/dev/null 2>&1; then
+    id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
+  else
+    addgroup -S sing-box 2>/dev/null || true
+    adduser -S -D -H -G sing-box sing-box 2>/dev/null || true
+  fi
   if sing-box version >/dev/null 2>&1; then
     ok "sing-box $(sing-box version | head -1)"
   else
@@ -207,6 +211,8 @@ open('/etc/sing-box/config.json','w').write(json.dumps(cfg,ensure_ascii=False,in
 PY
 chmod 640 /etc/sing-box/config.json
 id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
+addgroup -S sing-box 2>/dev/null || true
+adduser -S -D -H -G sing-box sing-box 2>/dev/null || true
 chown root:sing-box /etc/sing-box/config.json 2>/dev/null || true
 ok "配置已渲染"
 
@@ -255,7 +261,7 @@ if [ "$CERT_MODE" = "selfsigned" ]; then
 fi
 
 # ---------- 端口跳跃（仅 HY2 启用时） ----------
-if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && [ -n "${HOP_START:-}" ]; then
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && [ -n "${HOP_START:-}" ] && [ -n "${HOP_END:-}" ]; then
   info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
   if command -v nft >/dev/null 2>&1; then
     cat > /etc/systemd/system/proxy-node-hop.service <<EOF
@@ -433,6 +439,12 @@ if [ -f /root/proxy-node/scripts/gen-subscription.py ]; then
 fi
 ok "订阅生成完成"
 
+# ---------- 卸载脚本 ----------
+if [ ! -f /root/proxy-node/uninstall.sh ]; then
+  curl -fsSL "$REPO_RAW/uninstall.sh" -o /root/proxy-node/uninstall.sh 2>/dev/null || true
+  chmod +x /root/proxy-node/uninstall.sh 2>/dev/null || true
+fi
+
 # ---------- 完成信息 ----------
 echo ""
 echo "=========================================="
@@ -457,4 +469,5 @@ else
 fi
 echo ""
 echo "凭据文件: $SECRETS_DIR/creds.env"
+echo "卸载命令: bash /root/proxy-node/uninstall.sh"
 echo "=========================================="
