@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.2.0）
-# sing-box 三协议代理（AnyTLS + TUIC + Hysteria2 + 端口跳跃）+ nginx 订阅分发
+# singbox-triple-proxy — 一键部署脚本（v1.3.0）
+# sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
-# 交互最少化：公网 IP 自动获取，密码自动生成，域名/CF 凭据可回车跳过
-# 端口可自定义（留空用默认值）
+# 协议端口留空 = 不启用该协议；填端口号 = 启用
+# 公网 IP 自动获取，密码自动生成，域名/CF 凭据可跳过
 #
 # 安装方式：
 #   bash <(curl -fsSL https://raw.githubusercontent.com/hc990275/singbox-triple-proxy/main/install.sh)
@@ -54,7 +54,9 @@ info "架构: $ARCH"
 # ---------- 安装 sing-box ----------
 if ! command -v sing-box >/dev/null 2>&1; then
   info "下载 sing-box 1.14.5..."
-  curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}.tar.gz" -o /tmp/sb.tar.gz
+  MUSL=""
+  if [ -f /etc/alpine-release ] || ldd --version 2>&1 | grep -qi musl; then MUSL="-musl"; fi
+  curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz" -o /tmp/sb.tar.gz
   mkdir -p /opt/sing-box-bin
   tar -xzf /tmp/sb.tar.gz -C /opt/sing-box-bin --strip-components=1
   install -m 755 /opt/sing-box-bin/sing-box /usr/local/bin/sing-box
@@ -65,20 +67,14 @@ else
   ok "sing-box 已安装: $(sing-box version | head -1)"
 fi
 
-# ---------- 交互式配置（最小化） ----------
+# ---------- 交互式配置 ----------
 echo ""
-echo "=== 配置参数（留空 = 默认/自动）==="
+echo "=== 配置参数（留空 = 不启用该协议 / 自动）==="
 read -rp "节点域名 (如 node.example.com，无域名直接回车): " NODE_HOST
-read -rp "AnyTLS 端口 [默认 8443]: " ANYTLS_PORT
-ANYTLS_PORT=${ANYTLS_PORT:-8443}
-read -rp "TUIC 端口 [默认 8444]: " TUIC_PORT
-TUIC_PORT=${TUIC_PORT:-8444}
-read -rp "Hysteria2 端口 [默认 8445]: " HY2_PORT
-HY2_PORT=${HY2_PORT:-8445}
-read -rp "HY2 端口跳跃范围 [默认 20000-30000]: " HOP_RANGE
-HOP_RANGE=${HOP_RANGE:-20000-30000}
-HOP_START=${HOP_RANGE%-*}
-HOP_END=${HOP_RANGE#*-}
+read -rp "AnyTLS 端口 [留空不开，回车跳过]: " ANYTLS_PORT
+read -rp "TUIC 端口 [留空不开，回车跳过]: " TUIC_PORT
+read -rp "Hysteria2 端口 [留空不开，回车跳过]: " HY2_PORT
+read -rp "HY2 端口跳跃范围 [留空不开，回车跳过，如 20000-30000]: " HOP_RANGE
 
 # 公网 IP 自动获取
 if [ -z "${NODE_IP:-}" ]; then
@@ -97,7 +93,6 @@ if [ -z "$NODE_HOST" ]; then
   info "无域名，使用 IP $NODE_IP 作为 host，自签证书"
 else
   CERT_MODE="le"
-  # Cloudflare 凭据（可跳过）
   read -rp "Cloudflare API Token (DNS-01，留空跳过证书): " CF_TOKEN
   read -rp "Cloudflare Account ID (留空跳过): " CF_ACCOUNT
   if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
@@ -122,8 +117,8 @@ NODE_IP=$NODE_IP
 ANYTLS_PORT=$ANYTLS_PORT
 TUIC_PORT=$TUIC_PORT
 HY2_PORT=$HY2_PORT
-HOP_PORT_START=$HOP_START
-HOP_PORT_END=$HOP_END
+HOP_PORT_START=${HOP_RANGE%-*}
+HOP_PORT_END=${HOP_RANGE#*-}
 CERT_MODE=$CERT_MODE
 ANYTLS_PASSWORD=$ANYTLS_PW
 HY2_PASSWORD=$HY2_PW
@@ -131,6 +126,17 @@ TUIC_UUID=$TUIC_UUID
 TUIC_PASSWORD=$TUIC_PW
 SUB_TOKEN=$SUB_TOKEN
 EOF
+# if HOP_RANGE empty, clear hop ports
+if [ -z "$HOP_RANGE" ]; then
+  sed -i '/^HOP_PORT_START=/d;/^HOP_PORT_END=/d' "$SECRETS_DIR/creds.env"
+fi
+# if protocol port empty, clear it
+for proto in ANYTLS TUIC HY2; do
+  eval "val=\${${proto}_PORT}"
+  if [ -z "$val" ]; then
+    sed -i "/^${proto}_PORT=/d" "$SECRETS_DIR/creds.env"
+  fi
+done
 chmod 600 "$SECRETS_DIR/creds.env"
 ok "凭据已生成"
 
@@ -144,24 +150,32 @@ for line in open(sys.argv[1]):
         k,v=line.strip().split('=',1); creds[k]=v
 tls={"enabled":True,"certificate_path":"/etc/sing-box/tls/fullchain.pem",
      "key_path":"/etc/sing-box/tls/privkey.pem","server_name":creds["NODE_HOST"]}
-cfg={"log":{"level":"warn","timestamp":True},"inbounds":[
-  {"type":"anytls","tag":"anytls-in","listen":"0.0.0.0","listen_port":int(creds.get("ANYTLS_PORT",8443)),
-   "users":[{"name":"u1","password":creds["ANYTLS_PASSWORD"]}],
-   "tls":tls},
-  {"type":"hysteria2","tag":"hy2-in","listen":"0.0.0.0","listen_port":int(creds.get("HY2_PORT",8445)),
-   "up_mbps":300,"down_mbps":500,"users":[{"name":"u1","password":creds["HY2_PASSWORD"]}],
-   "tls":tls,"masquerade":"https://cn.bing.com/"},
-  {"type":"tuic","tag":"tuic-in","listen":"0.0.0.0","listen_port":int(creds.get("TUIC_PORT",8444)),
-   "users":[{"name":"u1","uuid":creds["TUIC_UUID"],"password":creds["TUIC_PASSWORD"]}],
-   "congestion_control":"bbr","zero_rtt_handshake":False,
-   "tls":{**tls,"alpn":["h3"]}},
-],"outbounds":[{"type":"direct","tag":"direct"}]}
+inbounds=[]
+if creds.get("ANYTLS_PORT"):
+    inbounds.append({"type":"anytls","tag":"anytls-in","listen":"0.0.0.0","listen_port":int(creds["ANYTLS_PORT"]),
+     "users":[{"name":"u1","password":creds["ANYTLS_PASSWORD"]}],
+     "tls":tls})
+if creds.get("HY2_PORT"):
+    inbounds.append({"type":"hysteria2","tag":"hy2-in","listen":"0.0.0.0","listen_port":int(creds["HY2_PORT"]),
+     "up_mbps":300,"down_mbps":500,"users":[{"name":"u1","password":creds["HY2_PASSWORD"]}],
+     "tls":tls,"masquerade":"https://cn.bing.com/"})
+if creds.get("TUIC_PORT"):
+    inbounds.append({"type":"tuic","tag":"tuic-in","listen":"0.0.0.0","listen_port":int(creds["TUIC_PORT"]),
+     "users":[{"name":"u1","uuid":creds["TUIC_UUID"],"password":creds["TUIC_PASSWORD"]}],
+     "congestion_control":"bbr","zero_rtt_handshake":False,
+     "tls":{**tls,"alpn":["h3"]}})
+cfg={"log":{"level":"warn","timestamp":True},"inbounds":inbounds,
+     "outbounds":[{"type":"direct","tag":"direct"}]}
 open('/etc/sing-box/config.json','w').write(json.dumps(cfg,ensure_ascii=False,indent=2)+'\n')
 PY
 chmod 640 /etc/sing-box/config.json
 id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
 chown root:sing-box /etc/sing-box/config.json 2>/dev/null || true
-ok "配置已渲染"
+# check if at least one protocol enabled
+if ! grep -qE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env"; then
+  err "至少启用一个协议（填一个端口）"; exit 1
+fi
+ok "配置已渲染（启用协议数: $(grep -cE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env")）"
 
 # ---------- 证书 ----------
 if [ "$CERT_MODE" = "le" ]; then
@@ -201,16 +215,16 @@ if [ "$CERT_MODE" = "selfsigned" ]; then
     -addext "subjectAltName=IP:$NODE_IP" 2>/dev/null
   chmod 640 /etc/sing-box/tls/*.pem
   chown root:sing-box /etc/sing-box/tls/*.pem 2>/dev/null || true
-  # mark creds so subscription uses skip-cert-verify
   sed -i '/^CERT_MODE=/d' "$SECRETS_DIR/creds.env"
   echo "CERT_MODE=selfsigned" >> "$SECRETS_DIR/creds.env"
   ok "自签证书已生成（IP 模式）"
 fi
 
-# ---------- 端口跳跃 ----------
-info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
-if command -v nft >/dev/null 2>&1; then
-  cat > /etc/systemd/system/proxy-node-hop.service <<EOF
+# ---------- 端口跳跃（仅 HY2 启用时） ----------
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env"; then
+  info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
+  if command -v nft >/dev/null 2>&1; then
+    cat > /etc/systemd/system/proxy-node-hop.service <<EOF
 [Unit]
 Description=HY2 UDP port-hopping redirect ($HOP_START-$HOP_END -> $HY2_PORT)
 After=network-online.target sing-box.service
@@ -223,8 +237,8 @@ ExecStop=/bin/sh -c 'nft delete table inet proxyhop 2>/dev/null || true'
 [Install]
 WantedBy=multi-user.target
 EOF
-else
-  cat > /etc/systemd/system/proxy-node-hop.service <<EOF
+  else
+    cat > /etc/systemd/system/proxy-node-hop.service <<EOF
 [Unit]
 Description=HY2 UDP port-hopping redirect ($HOP_START-$HOP_END -> $HY2_PORT)
 After=network-online.target sing-box.service
@@ -237,12 +251,15 @@ ExecStop=/bin/sh -c 'iptables -t nat -D PREROUTING -p udp --dport $HOP_START:$HO
 [Install]
 WantedBy=multi-user.target
 EOF
+  fi
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl enable --now proxy-node-hop 2>&1 | tail -1 || true
+  ok "端口跳跃已配置"
+else
+  info "HY2 未启用，跳过端口跳跃"
 fi
-systemctl daemon-reload
-systemctl enable --now proxy-node-hop 2>&1 | tail -1
-ok "端口跳跃已配置"
 
-# ---------- sing-box 服务 ----------
+# ---------- sing-box 服务（systemd 或 openrc） ----------
 cat > /etc/systemd/system/sing-box.service <<'EOF'
 [Unit]
 Description=sing-box proxy service
@@ -259,15 +276,65 @@ LimitNOFILE=1048576
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload
-sing-box check -C /etc/sing-box 2>&1 | tail -3
-systemctl enable --now sing-box
-sleep 2
-if systemctl is-active --quiet sing-box; then
-  ok "sing-box 服务已启动"
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload
+  sing-box check -C /etc/sing-box 2>&1 | tail -3
+  systemctl enable --now sing-box
+  sleep 2
+  if systemctl is-active --quiet sing-box; then
+    ok "sing-box 服务已启动 (systemd)"
+  else
+    err "sing-box 启动失败，请检查日志: journalctl -u sing-box -n 20"
+    exit 1
+  fi
+elif command -v rc-service >/dev/null 2>&1; then
+  # OpenRC (Alpine)
+  cat > /etc/init.d/sing-box <<'INITEOF'
+#!/sbin/openrc-run
+name="sing-box"
+description="sing-box proxy service"
+command="/usr/local/bin/sing-box"
+command_args="run -c /etc/sing-box/config.json"
+command_user="sing-box"
+command_background=true
+pidfile="/run/sing-box.pid"
+output_log="/var/log/sing-box.log"
+error_log="/var/log/sing-box.log"
+depend() { need net; after firewall; }
+INITEOF
+  chmod +x /etc/init.d/sing-box
+  rc-update add sing-box default 2>&1 | tail -1
+  rc-service sing-box start 2>&1 | tail -2
+  if rc-service sing-box status 2>&1 | grep -q started; then
+    ok "sing-box 服务已启动 (OpenRC)"
+  else
+    err "sing-box 启动失败，请检查日志: cat /var/log/sing-box.log"
+    exit 1
+  fi
+  # OpenRC port hop
+  if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env"; then
+    cat > /etc/init.d/proxy-node-hop <<INITEOF
+#!/sbin/openrc-run
+name="proxy-node-hop"
+description="HY2 UDP port-hopping redirect"
+depend() { need net; after sing-box; }
+start() {
+  nft add table inet proxyhop 2>/dev/null || true
+  nft add chain inet proxyhop prerouting { type nat hook prerouting priority -100 \; } 2>/dev/null || true
+  nft add rule inet proxyhop prerouting udp dport $HOP_START-$HOP_END redirect to :$HY2_PORT 2>/dev/null || true
+  eend 0
+}
+stop() {
+  nft delete table inet proxyhop 2>/dev/null || true
+  eend 0
+}
+INITEOF
+    chmod +x /etc/init.d/proxy-node-hop
+    rc-update add proxy-node-hop default 2>&1 | tail -1
+    rc-service proxy-node-hop start 2>&1 | tail -2
+  fi
 else
-  err "sing-box 启动失败，请检查日志: journalctl -u sing-box -n 20"
-  exit 1
+  err "未检测到 systemd 或 OpenRC"; exit 1
 fi
 
 # ---------- nginx 订阅站点 ----------
@@ -304,9 +371,19 @@ server {
     }
 }
 NGEOF
+# Alpine nginx may not include conf.d; ensure it's included
+if [ -f /etc/nginx/nginx.conf ] && ! grep -q 'conf.d' /etc/nginx/nginx.conf; then
+  sed -i 's#include /etc/nginx/http.d/\*.conf;#include /etc/nginx/http.d/*.conf;\n    include /etc/nginx/conf.d/*.conf;#' /etc/nginx/nginx.conf 2>/dev/null || true
+fi
 nginx -t 2>&1 | tail -2
-systemctl enable --now nginx 2>&1 | tail -1
-systemctl reload nginx
+# Alpine uses openrc for nginx
+if command -v rc-service >/dev/null 2>&1 && ! command -v systemctl >/dev/null 2>&1; then
+  rc-update add nginx default 2>&1 | tail -1
+  rc-service nginx start 2>&1 | tail -2 || rc-service nginx restart 2>&1 | tail -2
+else
+  systemctl enable --now nginx 2>&1 | tail -1
+  systemctl reload nginx
+fi
 ok "nginx 订阅站点已配置"
 
 # ---------- 订阅生成脚本 ----------
@@ -328,9 +405,9 @@ echo "  部署完成！"
 echo "=========================================="
 echo "节点域名/Host: $NODE_HOST"
 echo "公网 IP:  $NODE_IP"
-echo "AnyTLS:   $NODE_IP:$ANYTLS_PORT (TCP)"
-echo "TUIC:     $NODE_IP:$TUIC_PORT (UDP)"
-echo "HY2:      $NODE_IP:$HY2_PORT (UDP, hop $HOP_START-$HOP_END)"
+grep -q '^ANYTLS_PORT=' "$SECRETS_DIR/creds.env" && echo "AnyTLS:   $NODE_IP:$ANYTLS_PORT (TCP)"
+grep -q '^TUIC_PORT=' "$SECRETS_DIR/creds.env" && echo "TUIC:     $NODE_IP:$TUIC_PORT (UDP)"
+grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && echo "HY2:      $NODE_IP:$HY2_PORT (UDP, hop $HOP_START-$HOP_END)"
 echo "证书模式: $CERT_MODE"
 echo ""
 echo "订阅地址:"
