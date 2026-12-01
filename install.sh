@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# singbox-triple-proxy — 一键部署脚本（v1.3.0）
+# singbox-triple-proxy — 一键部署脚本（v1.3.1）
 # sing-box 三协议代理（AnyTLS / TUIC / Hysteria2 + 端口跳跃）+ nginx 订阅分发
 #
 # 协议端口留空 = 不启用该协议；填端口号 = 启用
 # 公网 IP 自动获取，密码自动生成，域名/CF 凭据可跳过
+# 支持：Debian/Ubuntu (apt), RHEL/CentOS/Rocky (yum/dnf), Alpine (apk/OpenRC), Arch (pacman)
 #
 # 安装方式：
 #   bash <(curl -fsSL https://raw.githubusercontent.com/hc990275/singbox-triple-proxy/main/install.sh)
 #   bash <(wget -qO- https://raw.githubusercontent.com/hc990275/singbox-triple-proxy/main/install.sh)
-#
-# 支持：Debian/Ubuntu (apt), RHEL/CentOS/Rocky (yum/dnf), Alpine (apk), Arch (pacman)
 # ==============================================================================
 set -euo pipefail
 
@@ -51,11 +50,12 @@ ARCH=""
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) err "不支持的架构"; exit 1 ;; esac
 info "架构: $ARCH"
 
-# ---------- 安装 sing-box ----------
+# ---------- 安装 sing-box（自动选 musl/glibc） ----------
 if ! command -v sing-box >/dev/null 2>&1; then
   info "下载 sing-box 1.14.5..."
   MUSL=""
-  if [ -f /etc/alpine-release ] || ldd --version 2>&1 | grep -qi musl; then MUSL="-musl"; fi
+  # Alpine 用 musl；其他系统用 glibc
+  if [ "$PKG_MANAGER" = "apk" ]; then MUSL="-musl"; fi
   curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.5/sing-box-1.14.5-linux-${ARCH}${MUSL}.tar.gz" -o /tmp/sb.tar.gz
   mkdir -p /opt/sing-box-bin
   tar -xzf /tmp/sb.tar.gz -C /opt/sing-box-bin --strip-components=1
@@ -74,7 +74,7 @@ read -rp "节点域名 (如 node.example.com，无域名直接回车): " NODE_HO
 read -rp "AnyTLS 端口 [留空不开，回车跳过]: " ANYTLS_PORT
 read -rp "TUIC 端口 [留空不开，回车跳过]: " TUIC_PORT
 read -rp "Hysteria2 端口 [留空不开，回车跳过]: " HY2_PORT
-read -rp "HY2 端口跳跃范围 [留空不开，回车跳过，如 20000-30000]: " HOP_RANGE
+read -rp "HY2 端口跳跃范围 [留空不开，如 20000-30000]: " HOP_RANGE
 
 # 公网 IP 自动获取
 if [ -z "${NODE_IP:-}" ]; then
@@ -108,37 +108,41 @@ TUIC_UUID=$(python3 -c "import uuid;print(uuid.uuid4())")
 TUIC_PW=$(openssl rand -hex 16)
 SUB_TOKEN=$(openssl rand -hex 16)
 
+# HOP_RANGE 处理：单端口 -> 跳跃范围 = 该端口（单端口 hopping 无意义但不报错）
+if [ -n "$HOP_RANGE" ]; then
+  if echo "$HOP_RANGE" | grep -q '-'; then
+    HOP_START=${HOP_RANGE%-*}
+    HOP_END=${HOP_RANGE#*-}
+  else
+    HOP_START=$HOP_RANGE
+    HOP_END=$HOP_RANGE
+  fi
+fi
+
 # ---------- 生成凭据 ----------
 SECRETS_DIR="/root/.config/opencode/secrets/proxy-node"
 mkdir -p "$SECRETS_DIR"; chmod 700 "$SECRETS_DIR"
-cat > "$SECRETS_DIR/creds.env" <<EOF
-NODE_HOST=$NODE_HOST
-NODE_IP=$NODE_IP
-ANYTLS_PORT=$ANYTLS_PORT
-TUIC_PORT=$TUIC_PORT
-HY2_PORT=$HY2_PORT
-HOP_PORT_START=${HOP_RANGE%-*}
-HOP_PORT_END=${HOP_RANGE#*-}
-CERT_MODE=$CERT_MODE
-ANYTLS_PASSWORD=$ANYTLS_PW
-HY2_PASSWORD=$HY2_PW
-TUIC_UUID=$TUIC_UUID
-TUIC_PASSWORD=$TUIC_PW
-SUB_TOKEN=$SUB_TOKEN
-EOF
-# if HOP_RANGE empty, clear hop ports
-if [ -z "$HOP_RANGE" ]; then
-  sed -i '/^HOP_PORT_START=/d;/^HOP_PORT_END=/d' "$SECRETS_DIR/creds.env"
-fi
-# if protocol port empty, clear it
-for proto in ANYTLS TUIC HY2; do
-  eval "val=\${${proto}_PORT}"
-  if [ -z "$val" ]; then
-    sed -i "/^${proto}_PORT=/d" "$SECRETS_DIR/creds.env"
-  fi
-done
+{
+  echo "NODE_HOST=$NODE_HOST"
+  echo "NODE_IP=$NODE_IP"
+  [ -n "$ANYTLS_PORT" ] && echo "ANYTLS_PORT=$ANYTLS_PORT"
+  [ -n "$TUIC_PORT" ] && echo "TUIC_PORT=$TUIC_PORT"
+  [ -n "$HY2_PORT" ] && echo "HY2_PORT=$HY2_PORT"
+  [ -n "$HOP_RANGE" ] && { echo "HOP_PORT_START=$HOP_START"; echo "HOP_PORT_END=$HOP_END"; }
+  echo "CERT_MODE=$CERT_MODE"
+  echo "ANYTLS_PASSWORD=$ANYTLS_PW"
+  echo "HY2_PASSWORD=$HY2_PW"
+  echo "TUIC_UUID=$TUIC_UUID"
+  echo "TUIC_PASSWORD=$TUIC_PW"
+  echo "SUB_TOKEN=$SUB_TOKEN"
+} > "$SECRETS_DIR/creds.env"
 chmod 600 "$SECRETS_DIR/creds.env"
-ok "凭据已生成"
+
+# 至少启用一个协议
+if ! grep -qE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env"; then
+  err "至少启用一个协议（填一个端口）"; exit 1
+fi
+ok "凭据已生成（启用协议数: $(grep -cE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env")）"
 
 # ---------- 渲染服务端配置 ----------
 mkdir -p /etc/sing-box/tls
@@ -171,11 +175,7 @@ PY
 chmod 640 /etc/sing-box/config.json
 id sing-box >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin sing-box 2>/dev/null || true
 chown root:sing-box /etc/sing-box/config.json 2>/dev/null || true
-# check if at least one protocol enabled
-if ! grep -qE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env"; then
-  err "至少启用一个协议（填一个端口）"; exit 1
-fi
-ok "配置已渲染（启用协议数: $(grep -cE '^(ANYTLS_PORT|TUIC_PORT|HY2_PORT)=' "$SECRETS_DIR/creds.env")）"
+ok "配置已渲染"
 
 # ---------- 证书 ----------
 if [ "$CERT_MODE" = "le" ]; then
@@ -196,7 +196,7 @@ cp /etc/letsencrypt/live/$NODE_HOST/fullchain.pem /etc/sing-box/tls/fullchain.pe
 cp /etc/letsencrypt/live/$NODE_HOST/privkey.pem /etc/sing-box/tls/privkey.pem
 chmod 640 /etc/sing-box/tls/*.pem
 chown root:sing-box /etc/sing-box/tls/*.pem 2>/dev/null || true
-systemctl restart sing-box
+systemctl restart sing-box 2>/dev/null || rc-service sing-box restart 2>/dev/null || true
 HOOK
     chmod +x /etc/letsencrypt/renewal-hooks/deploy/sing-box-copy.sh
     ok "LE 证书已申请"
@@ -221,7 +221,7 @@ if [ "$CERT_MODE" = "selfsigned" ]; then
 fi
 
 # ---------- 端口跳跃（仅 HY2 启用时） ----------
-if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env"; then
+if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && [ -n "$HOP_RANGE" ]; then
   info "配置端口跳跃 $HOP_START-$HOP_END -> $HY2_PORT..."
   if command -v nft >/dev/null 2>&1; then
     cat > /etc/systemd/system/proxy-node-hop.service <<EOF
@@ -252,11 +252,35 @@ ExecStop=/bin/sh -c 'iptables -t nat -D PREROUTING -p udp --dport $HOP_START:$HO
 WantedBy=multi-user.target
 EOF
   fi
-  systemctl daemon-reload 2>/dev/null || true
-  systemctl enable --now proxy-node-hop 2>&1 | tail -1 || true
+  # OpenRC hop service (Alpine)
+  if command -v rc-service >/dev/null 2>&1 && ! command -v systemctl >/dev/null 2>&1; then
+    cat > /etc/init.d/proxy-node-hop <<INITEOF
+#!/sbin/openrc-run
+name="proxy-node-hop"
+description="HY2 UDP port-hopping redirect"
+depend() { need net; after sing-box; }
+start() {
+  nft add table inet proxyhop 2>/dev/null || true
+  nft add chain inet proxyhop prerouting { type nat hook prerouting priority -100 \; } 2>/dev/null || true
+  nft add rule inet proxyhop prerouting udp dport $HOP_START-$HOP_END redirect to :$HY2_PORT 2>/dev/null || true
+  eend 0
+}
+stop() {
+  nft delete table inet proxyhop 2>/dev/null || true
+  eend 0
+}
+INITEOF
+    chmod +x /etc/init.d/proxy-node-hop
+    rc-update add proxy-node-hop default 2>&1 | tail -1
+    rc-service proxy-node-hop start 2>&1 | tail -2
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload
+    systemctl enable --now proxy-node-hop 2>&1 | tail -1
+  fi
   ok "端口跳跃已配置"
 else
-  info "HY2 未启用，跳过端口跳跃"
+  info "HY2 或跳跃范围未启用，跳过端口跳跃"
 fi
 
 # ---------- sing-box 服务（systemd 或 openrc） ----------
@@ -288,7 +312,6 @@ if command -v systemctl >/dev/null 2>&1; then
     exit 1
   fi
 elif command -v rc-service >/dev/null 2>&1; then
-  # OpenRC (Alpine)
   cat > /etc/init.d/sing-box <<'INITEOF'
 #!/sbin/openrc-run
 name="sing-box"
@@ -310,28 +333,6 @@ INITEOF
   else
     err "sing-box 启动失败，请检查日志: cat /var/log/sing-box.log"
     exit 1
-  fi
-  # OpenRC port hop
-  if grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env"; then
-    cat > /etc/init.d/proxy-node-hop <<INITEOF
-#!/sbin/openrc-run
-name="proxy-node-hop"
-description="HY2 UDP port-hopping redirect"
-depend() { need net; after sing-box; }
-start() {
-  nft add table inet proxyhop 2>/dev/null || true
-  nft add chain inet proxyhop prerouting { type nat hook prerouting priority -100 \; } 2>/dev/null || true
-  nft add rule inet proxyhop prerouting udp dport $HOP_START-$HOP_END redirect to :$HY2_PORT 2>/dev/null || true
-  eend 0
-}
-stop() {
-  nft delete table inet proxyhop 2>/dev/null || true
-  eend 0
-}
-INITEOF
-    chmod +x /etc/init.d/proxy-node-hop
-    rc-update add proxy-node-hop default 2>&1 | tail -1
-    rc-service proxy-node-hop start 2>&1 | tail -2
   fi
 else
   err "未检测到 systemd 或 OpenRC"; exit 1
@@ -371,12 +372,10 @@ server {
     }
 }
 NGEOF
-# Alpine nginx may not include conf.d; ensure it's included
 if [ -f /etc/nginx/nginx.conf ] && ! grep -q 'conf.d' /etc/nginx/nginx.conf; then
   sed -i 's#include /etc/nginx/http.d/\*.conf;#include /etc/nginx/http.d/*.conf;\n    include /etc/nginx/conf.d/*.conf;#' /etc/nginx/nginx.conf 2>/dev/null || true
 fi
 nginx -t 2>&1 | tail -2
-# Alpine uses openrc for nginx
 if command -v rc-service >/dev/null 2>&1 && ! command -v systemctl >/dev/null 2>&1; then
   rc-update add nginx default 2>&1 | tail -1
   rc-service nginx start 2>&1 | tail -2 || rc-service nginx restart 2>&1 | tail -2
