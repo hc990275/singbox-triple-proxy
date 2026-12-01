@@ -410,7 +410,15 @@ grep -q '^HY2_PORT=' "$SECRETS_DIR/creds.env" && echo "HY2:      $NODE_IP:$HY2_P
 echo "证书模式: $CERT_MODE"
 echo ""
 echo "订阅地址:"
-bash /root/proxy-node/scripts/print-subscription-urls.sh 2>/dev/null || echo "  运行 python3 /root/proxy-node/scripts/gen-subscription.py 生成"
+SUB_TOKEN=$(grep '^SUB_TOKEN=' "$SECRETS_DIR/creds.env" | cut -d= -f2)
+if [ -n "$SUB_TOKEN" ]; then
+  echo "  https://${NODE_HOST}/${SUB_TOKEN}/clash.yaml"
+  echo "  https://${NODE_HOST}/${SUB_TOKEN}/mihomo.yaml"
+  echo "  https://${NODE_HOST}/${SUB_TOKEN}/singbox.json"
+  echo "  https://${NODE_HOST}/${SUB_TOKEN}/v2ray.txt"
+else
+  bash /root/proxy-node/scripts/print-subscription-urls.sh 2>/dev/null || echo "  运行 python3 /root/proxy-node/scripts/gen-subscription.py 生成"
+fi
 echo ""
 echo "凭据文件: $SECRETS_DIR/creds.env"
 echo "=========================================="
