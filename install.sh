@@ -106,6 +106,20 @@ read -rp "节点域名 (如 node.example.com): " NODE_HOST
 if [ -z "$NODE_HOST" ]; then err "域名不能为空"; exit 1; fi
 read -rp "本机公网 IP: " NODE_IP
 if [ -z "$NODE_IP" ]; then err "IP 不能为空"; exit 1; fi
+
+echo ""
+echo "--- 端口配置（留空使用默认值）---"
+read -rp "AnyTLS 端口 [默认 8443]: " ANYTLS_PORT
+ANYTLS_PORT=${ANYTLS_PORT:-8443}
+read -rp "TUIC 端口 [默认 8444]: " TUIC_PORT
+TUIC_PORT=${TUIC_PORT:-8444}
+read -rp "Hysteria2 端口 [默认 8445]: " HY2_PORT
+HY2_PORT=${HY2_PORT:-8445}
+read -rp "HY2 端口跳跃范围 [默认 20000-30000]: " HOP_RANGE
+HOP_RANGE=${HOP_RANGE:-20000-30000}
+HOP_START=${HOP_RANGE%-*}
+HOP_END=${HOP_RANGE#*-}
+
 read -rp "Cloudflare API Token (DNS-01 用，留空跳过证书): " CF_TOKEN
 read -rp "Cloudflare Account ID (留空跳过): " CF_ACCOUNT
 read -rp "AnyTLS 密码 (留空自动生成): " ANYTLS_PW
@@ -128,6 +142,11 @@ gen_creds() {
   cat > "$SECRETS_DIR/creds.env" <<EOF
 NODE_HOST=$NODE_HOST
 NODE_IP=$NODE_IP
+ANYTLS_PORT=$ANYTLS_PORT
+TUIC_PORT=$TUIC_PORT
+HY2_PORT=$HY2_PORT
+HOP_PORT_START=$HOP_START
+HOP_PORT_END=$HOP_END
 ANYTLS_PASSWORD=$ANYTLS_PW
 HY2_PASSWORD=$HY2_PW
 TUIC_UUID=$TUIC_UUID
@@ -217,14 +236,14 @@ setup_hop() {
     # nftables (Debian 13 / Alpine / 现代系统)
     cat > /etc/systemd/system/proxy-node-hop.service <<EOF
 [Unit]
-Description=HY2 UDP port-hopping redirect (20000-30000 -> 8445)
+Description=HY2 UDP port-hopping redirect ($HOP_START-$HOP_END -> $HY2_PORT)
 After=network-online.target sing-box.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'nft add table inet proxyhop 2>/dev/null || true; nft add chain inet proxyhop prerouting { type nat hook prerouting priority -100 \\; } 2>/dev/null || true; nft add rule inet proxyhop prerouting udp dport 20000-30000 redirect to :8445 2>/dev/null || true'
+ExecStart=/bin/sh -c 'nft add table inet proxyhop 2>/dev/null || true; nft add chain inet proxyhop prerouting { type nat hook prerouting priority -100 \\; } 2>/dev/null || true; nft add rule inet proxyhop prerouting udp dport $HOP_START-$HOP_END redirect to :$HY2_PORT 2>/dev/null || true'
 ExecStop=/bin/sh -c 'nft delete table inet proxyhop 2>/dev/null || true'
 
 [Install]
@@ -241,7 +260,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'iptables -t nat -C PREROUTING -p udp --dport 20000:30000 -j REDIRECT --to-ports 8445 2>/dev/null || iptables -t nat -A PREROUTING -p udp --dport 20000:30000 -j REDIRECT --to-ports 8445'
+ExecStart=/bin/sh -c 'iptables -t nat -C PREROUTING -p udp --dport $HOP_START:$HOP_END -j REDIRECT --to-ports $HY2_PORT 2>/dev/null || iptables -t nat -A PREROUTING -p udp --dport $HOP_START:$HOP_END -j REDIRECT --to-ports $HY2_PORT'
 ExecStop=/bin/sh -c 'iptables -t nat -D PREROUTING -p udp --dport 20000:30000 -j REDIRECT --to-ports 8445 2>/dev/null || true'
 
 [Install]
@@ -355,9 +374,9 @@ echo "  部署完成！"
 echo "=========================================="
 echo "节点域名: $NODE_HOST"
 echo "公网 IP:  $NODE_IP"
-echo "AnyTLS:   $NODE_IP:8443 (TCP)"
-echo "TUIC:     $NODE_IP:8444 (UDP)"
-echo "HY2:      $NODE_IP:8445 (UDP, hop 20000-30000)"
+echo "AnyTLS:   $NODE_IP:$ANYTLS_PORT (TCP)"
+echo "TUIC:     $NODE_IP:$TUIC_PORT (UDP)"
+echo "HY2:      $NODE_IP:$HY2_PORT (UDP, hop $HOP_START-$HOP_END)"
 echo ""
 echo "订阅地址（复制完整地址）:"
 bash /root/proxy-node/scripts/print-subscription-urls.sh 2>/dev/null || echo "  运行 python3 /root/proxy-node/scripts/gen-subscription.py 生成"

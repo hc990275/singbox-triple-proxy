@@ -5,7 +5,7 @@ Reads credentials from the local secrets vault, writes static files under
 /var/www/proxy-sub/<SUB_TOKEN>/ for nginx to serve.
 
 Fleet: local machine + Tokyo upgrade + San Jose free. All three run the same
-sing-box four-protocol config (AnyTLS 8443 / TUIC 8444 / HY2 8445 + UDP hop / Snell 8446),
+sing-box three-protocol config (AnyTLS 8443 / TUIC 8444 / HY2 8445 + UDP hop),
 share the same credentials and the node.990275.xyz TLS certificate. Clients
 connect to each node by IP with SNI=node.990275.xyz so the cert validates.
 
@@ -28,7 +28,18 @@ NODES = [
     ("东京", "TOKYO_IP"),
     ("圣何塞", "SJFREE_IP"),
 ]
-PROTOCOLS = ("AnyTLS", "HY2-Hop", "TUIC", "Snell")
+PROTOCOLS = ("AnyTLS", "HY2-Hop", "TUIC")
+
+
+def fleet(c: dict) -> list:
+    """Return [(label, name_prefix, ip), ...] for configured machines only."""
+    out = []
+    for label, ipkey in NODES:
+        if c.get(ipkey):
+            out.append((label, label, c[ipkey]))
+    if not out:
+        out.append(("本机", "本机", c["NODE_IP"]))
+    return out
 
 
 def load_creds() -> dict:
@@ -39,17 +50,12 @@ def load_creds() -> dict:
         if "=" in line and not line.lstrip().startswith("#"):
             k, v = line.split("=", 1)
             out[k.strip()] = v.strip()
-    required = ("NODE_HOST", "NODE_IP", "TOKYO_IP", "SJFREE_IP", "ANYTLS_PASSWORD",
-                "HY2_PASSWORD", "TUIC_UUID", "TUIC_PASSWORD", "SNELL_PSK", "SUB_TOKEN")
+    required = ("NODE_HOST", "NODE_IP", "ANYTLS_PASSWORD",
+                "HY2_PASSWORD", "TUIC_UUID", "TUIC_PASSWORD", "SUB_TOKEN")
     missing = [k for k in required if not out.get(k)]
     if missing:
         sys.exit(f"missing credential keys: {', '.join(missing)}")
     return out
-
-
-def fleet(c: dict) -> list:
-    """Return [(label, name_prefix, ip), ...] for all three machines."""
-    return [(label, label, c[ipkey]) for label, ipkey in NODES]
 
 
 def name(prefix: str, proto: str) -> str:
@@ -69,7 +75,7 @@ def build_clash(c: dict) -> str:
             f"  - name: {yq(name(prefix, 'AnyTLS'))}",
             "    type: anytls",
             f"    server: {yq(ip)}",
-            "    port: 8443",
+            f"    port: {c.get('ANYTLS_PORT',8443)}",
             f"    password: {yq(c['ANYTLS_PASSWORD'])}",
             f"    sni: {yq(host)}",
             "    udp: true",
@@ -77,8 +83,8 @@ def build_clash(c: dict) -> str:
             f"  - name: {yq(name(prefix, 'HY2-Hop'))}",
             "    type: hysteria2",
             f"    server: {yq(ip)}",
-            "    port: 8445",
-            "    ports: 20000-30000",
+            f"    port: {c.get('HY2_PORT',8445)}",
+            f"    ports: {c.get('HOP_PORT_START',20000)}-{c.get('HOP_PORT_END',30000)}",
             f"    password: {yq(c['HY2_PASSWORD'])}",
             f"    sni: {yq(host)}",
             '    up: "1000 Mbps"',
@@ -87,7 +93,7 @@ def build_clash(c: dict) -> str:
             f"  - name: {yq(name(prefix, 'TUIC'))}",
             "    type: tuic",
             f"    server: {yq(ip)}",
-            "    port: 8444",
+            f"    port: {c.get('TUIC_PORT',8444)}",
             f"    uuid: {yq(c['TUIC_UUID'])}",
             f"    password: {yq(c['TUIC_PASSWORD'])}",
             f"    sni: {yq(host)}",
@@ -96,15 +102,6 @@ def build_clash(c: dict) -> str:
             "    congestion-controller: bbr",
             "    udp-relay-mode: native",
             "    skip-cert-verify: false",
-            f"  - name: {yq(name(prefix, 'Snell'))}",
-            "    type: snell",
-            f"    server: {yq(ip)}",
-            "    port: 8446",
-            f"    psk: {yq(c['SNELL_PSK'])}",
-            "    version: 6",
-            "    mode: default",
-            "    udp: false",
-            "    reuse: false",
         ]
     all_names = [name(p, proto) for p, _, _ in fleet(c) for proto in PROTOCOLS]
     lines = [
@@ -152,16 +149,13 @@ def build_singbox(c: dict) -> str:
     ]
     for prefix, label, ip in fleet(c):
         outbounds += [
-            {"type": "anytls", "tag": name(prefix, "AnyTLS"), "server": ip, "server_port": 8443,
+            {"type": "anytls", "tag": name(prefix, "AnyTLS"), "server": ip, "server_port": int(c.get("ANYTLS_PORT",8443)),
              "password": c["ANYTLS_PASSWORD"], "tls": dict(tls)},
-            {"type": "hysteria2", "tag": name(prefix, "HY2-Hop"), "server": ip, "server_port": 8445,
+            {"type": "hysteria2", "tag": name(prefix, "HY2-Hop"), "server": ip, "server_port": int(c.get("HY2_PORT",8445)),
              "password": c["HY2_PASSWORD"], "up_mbps": 1000, "down_mbps": 1000, "tls": dict(tls)},
-            {"type": "tuic", "tag": name(prefix, "TUIC"), "server": ip, "server_port": 8444,
+            {"type": "tuic", "tag": name(prefix, "TUIC"), "server": ip, "server_port": int(c.get("TUIC_PORT",8444)),
              "uuid": c["TUIC_UUID"], "password": c["TUIC_PASSWORD"],
              "congestion_control": "bbr", "tls": {**tls, "alpn": ["h3"]}},
-            {"type": "snell", "tag": name(prefix, "Snell"), "server": ip, "server_port": 8446,
-             "version": 6, "psk": c["SNELL_PSK"], "mode": "default",
-             "network": "tcp", "reuse": False},
         ]
     outbounds.append({"type": "direct", "tag": "direct"})
     cfg = {
@@ -181,23 +175,19 @@ def build_v2ray(c: dict) -> str:
     links = []
     for prefix, label, ip in fleet(c):
         links += [
-            "anytls://{pw}@{ip}:8443?{qs}#{frag}".format(
-                pw=urllib.parse.quote(c["ANYTLS_PASSWORD"], safe=""), ip=ip,
+            "anytls://{pw}@{ip}:{port}?{qs}#{frag}".format(
+                pw=urllib.parse.quote(c["ANYTLS_PASSWORD"], safe=""), ip=ip, port=c.get("ANYTLS_PORT",8443),
                 qs=q({"sni": host, "insecure": "0"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "AnyTLS"))),
-            "hysteria2://{pw}@{ip}:8445?{qs}#{frag}".format(
-                pw=urllib.parse.quote(c["HY2_PASSWORD"], safe=""), ip=ip,
-                qs=q({"sni": host, "insecure": "0", "mport": "20000-30000"}, safe=":"),
+            "hysteria2://{pw}@{ip}:{port}?{qs}#{frag}".format(
+                pw=urllib.parse.quote(c["HY2_PASSWORD"], safe=""), ip=ip, port=c.get("HY2_PORT",8445),
+                qs=q({"sni": host, "insecure": "0", "mport": f"{c.get('HOP_PORT_START',20000)}-{c.get('HOP_PORT_END',30000)}"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "HY2-Hop"))),
-            "tuic://{uuid}:{pw}@{ip}:8444?{qs}#{frag}".format(
-                uuid=c["TUIC_UUID"], pw=urllib.parse.quote(c["TUIC_PASSWORD"], safe=""), ip=ip,
+            "tuic://{uuid}:{pw}@{ip}:{port}?{qs}#{frag}".format(
+                uuid=c["TUIC_UUID"], pw=urllib.parse.quote(c["TUIC_PASSWORD"], safe=""), ip=ip, port=c.get("TUIC_PORT",8444),
                 qs=q({"sni": host, "alpn": "h3", "congestion_control": "bbr",
                       "udp_relay_mode": "native", "allow_insecure": "0"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "TUIC"))),
-            "snell://{psk}@{ip}:8446?{qs}#{frag}".format(
-                psk=urllib.parse.quote(c["SNELL_PSK"], safe=""), ip=ip,
-                qs=q({"version": "6", "mode": "default", "udp": "false", "reuse": "false"}, safe=":"),
-                frag=urllib.parse.quote(name(prefix, "Snell"))),
         ]
     body = "\n".join(links) + "\n"
     return base64.b64encode(body.encode()).decode() + "\n"
