@@ -128,14 +128,14 @@ https://node.example.com/<TOKEN>/singbox.json
 https://node.example.com/<TOKEN>/v2ray.txt
 ```
 
-## 端口分配
+## 端口分配（安装时可自定义）
 
 | 协议 | 传输 | 端口 | 监听 | 备注 |
 |---|---|---|---|---|
-| AnyTLS | TCP | 8443 | 0.0.0.0 | TLS + 密码认证 |
-| TUIC v5 | UDP | 8444 | 0.0.0.0 | TLS + UUID/密码，ALPN h3 |
-| Hysteria2 | UDP | 8445 | 0.0.0.0 | TLS + 密码 |
-| HY2 端口跳跃 | UDP | 20000-30000 | — | REDIRECT → 8445 |
+| AnyTLS | TCP | 8443（可改） | 0.0.0.0 | TLS + 密码认证 |
+| TUIC v5 | UDP | 8444（可改） | 0.0.0.0 | TLS + UUID/密码，ALPN h3 |
+| Hysteria2 | UDP | 8445（可改） | 0.0.0.0 | TLS + 密码 |
+| HY2 端口跳跃 | UDP | 20000-30000（可改） | — | REDIRECT → HY2 端口 |
 | 订阅 (nginx) | TCP | 443 | 0.0.0.0 | 按 SNI 分流 |
 
 ## 云端防火墙
