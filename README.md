@@ -72,7 +72,11 @@ EOF
 chmod 600 /root/.config/opencode/secrets/proxy-node/creds.env
 ```
 
-### 4. 申请证书（Let's Encrypt DNS-01 via Cloudflare）
+### 4. 申请证书
+
+**有域名**（推荐）：Let's Encrypt DNS-01 via Cloudflare（见下方）
+
+**无域名**：安装脚本会自动生成自签证书（IP 模式），订阅里 `skip-cert-verify: true`，客户端需允许自签证书。
 
 ```bash
 mkdir -p /etc/letsencrypt

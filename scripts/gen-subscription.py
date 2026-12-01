@@ -79,7 +79,7 @@ def build_clash(c: dict) -> str:
             f"    password: {yq(c['ANYTLS_PASSWORD'])}",
             f"    sni: {yq(host)}",
             "    udp: true",
-            "    skip-cert-verify: false",
+            "    skip-cert-verify: " + ("true" if c.get("CERT_MODE")=="selfsigned" else "false"),
             f"  - name: {yq(name(prefix, 'HY2-Hop'))}",
             "    type: hysteria2",
             f"    server: {yq(ip)}",
@@ -89,7 +89,7 @@ def build_clash(c: dict) -> str:
             f"    sni: {yq(host)}",
             '    up: "1000 Mbps"',
             '    down: "1000 Mbps"',
-            "    skip-cert-verify: false",
+            "    skip-cert-verify: " + ("true" if c.get("CERT_MODE")=="selfsigned" else "false"),
             f"  - name: {yq(name(prefix, 'TUIC'))}",
             "    type: tuic",
             f"    server: {yq(ip)}",
@@ -101,7 +101,7 @@ def build_clash(c: dict) -> str:
             "      - h3",
             "    congestion-controller: bbr",
             "    udp-relay-mode: native",
-            "    skip-cert-verify: false",
+            "    skip-cert-verify: " + ("true" if c.get("CERT_MODE")=="selfsigned" else "false"),
         ]
     all_names = [name(p, proto) for p, _, _ in fleet(c) for proto in PROTOCOLS]
     lines = [
@@ -141,7 +141,7 @@ def build_clash(c: dict) -> str:
 
 def build_singbox(c: dict) -> str:
     host = c["NODE_HOST"]
-    tls = {"enabled": True, "server_name": host}
+    tls = {"enabled": True, "server_name": host, "insecure": c.get("CERT_MODE")=="selfsigned"}
     outbounds = [
         {"type": "selector", "tag": "proxy", "outbounds": ["auto"] + [name(p, proto) for p, _, _ in fleet(c) for proto in PROTOCOLS], "default": "auto"},
         {"type": "urltest", "tag": "auto", "outbounds": [name(p, proto) for p, _, _ in fleet(c) for proto in PROTOCOLS],
@@ -177,16 +177,16 @@ def build_v2ray(c: dict) -> str:
         links += [
             "anytls://{pw}@{ip}:{port}?{qs}#{frag}".format(
                 pw=urllib.parse.quote(c["ANYTLS_PASSWORD"], safe=""), ip=ip, port=c.get("ANYTLS_PORT",8443),
-                qs=q({"sni": host, "insecure": "0"}, safe=":"),
+                qs=q({"sni": host, "insecure": "1" if c.get("CERT_MODE")=="selfsigned" else "0"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "AnyTLS"))),
             "hysteria2://{pw}@{ip}:{port}?{qs}#{frag}".format(
                 pw=urllib.parse.quote(c["HY2_PASSWORD"], safe=""), ip=ip, port=c.get("HY2_PORT",8445),
-                qs=q({"sni": host, "insecure": "0", "mport": f"{c.get('HOP_PORT_START',20000)}-{c.get('HOP_PORT_END',30000)}"}, safe=":"),
+                qs=q({"sni": host, "insecure": "1" if c.get("CERT_MODE")=="selfsigned" else "0", "mport": f"{c.get('HOP_PORT_START',20000)}-{c.get('HOP_PORT_END',30000)}"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "HY2-Hop"))),
             "tuic://{uuid}:{pw}@{ip}:{port}?{qs}#{frag}".format(
                 uuid=c["TUIC_UUID"], pw=urllib.parse.quote(c["TUIC_PASSWORD"], safe=""), ip=ip, port=c.get("TUIC_PORT",8444),
                 qs=q({"sni": host, "alpn": "h3", "congestion_control": "bbr",
-                      "udp_relay_mode": "native", "allow_insecure": "0"}, safe=":"),
+                      "udp_relay_mode": "native", "allow_insecure": "1" if c.get("CERT_MODE")=="selfsigned" else "0"}, safe=":"),
                 frag=urllib.parse.quote(name(prefix, "TUIC"))),
         ]
     body = "\n".join(links) + "\n"
